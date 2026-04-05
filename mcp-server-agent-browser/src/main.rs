@@ -31,31 +31,30 @@ async fn main() -> Result<()> {
     }
 
     let args = Args::parse();
-    let server = AgentBrowserServer::new();
+    let server = Arc::new(AgentBrowserServer::new());
 
     if args.transport == "stdio" {
         let service = server.serve(stdio()).await?;
         service.waiting().await?;
     } else if args.transport == "http" {
         use axum::Router;
-        use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+        use rmcp::transport::streamable_http_server::{
+            session::local::LocalSessionManager,
+            StreamableHttpServerConfig,
+            StreamableHttpService,
+        };
         use tokio::net::TcpListener;
 
-        let session_manager = Arc::new(LocalSessionManager {
-            sessions: Default::default(),
-            session_config: Default::default(),
-        });
+        let session_manager = Arc::new(LocalSessionManager::default());
+        let config = StreamableHttpServerConfig::default();
 
-        let http_service = rmcp::transport::StreamableHttpService::new(
-            || Ok(AgentBrowserServer::new()),
+        let http_service = StreamableHttpService::new(
+            move || Ok(server.clone()),
             session_manager,
-            Default::default(),
+            config,
         );
 
-        // The axum router forwards all paths to the StreamableHttpService
-        // and let rmcp handle the MCP routing (e.g. GET /sse, POST /message).
-        // Since axum::routing::any_service takes a MakeService or Service, we pass it.
-        let app = Router::new().fallback_service(http_service);
+        let app = Router::new().nest_service("/mcp", http_service);
 
         let addr = format!("127.0.0.1:{}", args.port);
         let listener = TcpListener::bind(&addr).await?;
